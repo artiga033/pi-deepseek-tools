@@ -18,13 +18,13 @@ The tools are independent of the chat model: use them with DeepSeek, Anthropic, 
 From a git tag (recommended for releases):
 
 ```bash
-pi install git:github.com/<you>/pi-deepseek-tools@v0.1.0
+pi install git:github.com/artiga033/pi-deepseek-tools@v0.1.0
 ```
 
 From a branch, when you want to follow development:
 
 ```bash
-pi install git:github.com/<you>/pi-deepseek-tools@main
+pi install git:github.com/artiga033/pi-deepseek-tools@main
 ```
 
 From a local checkout:
@@ -169,7 +169,7 @@ git init
 git add -A
 git commit -m "Initial release"
 git tag v0.1.0
-git remote add origin git@github.com:<you>/pi-deepseek-tools.git
+git remote add origin git@github.com:artiga033/pi-deepseek-tools.git
 git push -u origin main --tags
 ```
 

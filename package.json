@@ -13,7 +13,7 @@
   "license": "Unlicense",
   "pi": {
     "extensions": [
-      "./extensions/deepseek-tools.ts"
+      "./extensions/deepseek-tools/index.ts"
     ]
   },
   "peerDependencies": {
