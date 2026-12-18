@@ -75,7 +75,7 @@ The tools never read or copy `auth.json` themselves; everything goes through pi'
 /deepseek_tools status     # credential source and tool switches
 ```
 
-`tools` changes take effect immediately and are restored on the next session start.
+`tools` changes take effect immediately. Disabled tools are not registered at all, so they do not occupy the tool name or shadow another extension that provides the same name (for example `pi-web-search`'s `web_search`). Enabled tools are registered again on the next session start.
 
 ## Configuration file
 
@@ -148,7 +148,7 @@ DeepSeek Search and Fetch are billed per successful request by DeepSeek. Check t
 
 ## Notes
 
-- `web_search` and `web_fetch` are generic names. If another extension or MCP server registers the same tool names, disable one of them with `/tools`.
+- `web_search` and `web_fetch` are generic names. If another extension or MCP server provides the same tool names, disable the one you do not want with `/deepseek_tools tools` (or `/tools`); a tool disabled in `deepseek-tools.json` is not registered and will not shadow the other extension's tool.
 - The extension only talks to `https://api.deepseek.com` by default; set `DEEPSEEK_BASE_URL` to override it.
 
 ## Development

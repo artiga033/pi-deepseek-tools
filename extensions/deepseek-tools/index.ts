@@ -21,7 +21,7 @@ import type {
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -128,14 +128,6 @@ function loadConfig(): Config {
 		return normalize(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
 	} catch {
 		return defaultConfig();
-	}
-}
-
-function configExists(): boolean {
-	try {
-		return existsSync(CONFIG_PATH);
-	} catch {
-		return false;
 	}
 }
 
@@ -313,15 +305,6 @@ function formatResults(results: SearchResult[], withContent: boolean): string {
 	return `Found ${results.length} result(s):\n\n${blocks.join("\n\n")}`;
 }
 
-function applyToolState(pi: ExtensionAPI, cfg: Config): void {
-	const active = new Set(pi.getActiveTools());
-	for (const name of TOOL_NAMES) {
-		if (cfg.tools[name]) active.add(name);
-		else active.delete(name);
-	}
-	pi.setActiveTools([...active]);
-}
-
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -331,111 +314,161 @@ function errorMessage(error: unknown): string {
 // ---------------------------------------------------------------------------
 
 export default function webSearchToolsExtension(pi: ExtensionAPI) {
-	pi.registerTool({
-		name: "web_search",
-		label: "Web Search",
-		description:
-			"Search the live web. Returns titles, URLs, summaries, publish dates, authority and relevance scores. Use it when the answer needs current or external information; a snippet/summary is usually enough, set need_content only when you must read full pages. Supports query operators site:, -site:, \"exact phrase\", lang:zh,en, after:2025-01-01, before:2026.",
-		promptSnippet: "Search the web (titles, URLs, summaries, dates, relevance)",
-		promptGuidelines: [
-			"Use web_search for current facts, documentation, releases, or anything outside the working directory.",
-			"Use operators such as site:github.com, lang:zh, after:2025 to narrow web_search queries.",
-			"Prefer web_search summaries; set need_content: true or use web_fetch only when full page text is required.",
-		],
-		parameters: Type.Object({
-			query: Type.String({ description: "Search query, 1-128 characters" }),
-			count: Type.Optional(Type.Number({ description: "Number of results, 1-50 (default 10)", minimum: 1, maximum: 50 })),
-			need_content: Type.Optional(Type.Boolean({ description: "Return page body text in each result (default false)" })),
-			ori_question: Type.Optional(Type.String({ description: "The user's original question, helps intent understanding" })),
-			localization: Type.Optional(Type.String({ description: "IP address used to prefer localized results" })),
-		}),
-		annotations: { readOnlyHint: true, openWorldHint: true },
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const startedAt = Date.now();
-			try {
-				const cfg = loadConfig();
-				const auth = await resolveAuth(ctx, cfg);
-				const body: Record<string, unknown> = {
-					query: params.query,
-					count: params.count ?? 10,
-					need_content: params.need_content ?? false,
-				};
-				if (params.ori_question) body.ori_question = params.ori_question;
-				if (params.localization) body.localization = params.localization;
-
-				const data = await post<SearchResponse>("/v1/tools/search", body, auth, signal);
-				const results = data.results ?? [];
-				await recordResult("web_search", startedAt, { ok: true, results: results.length }).catch(() => undefined);
-
-				return {
-					content: [{ type: "text" as const, text: formatResults(results, params.need_content ?? false) }],
-					details: {
+	const registerWebSearchTool = (hidden = false): void => {
+		pi.registerTool({
+			name: "web_search",
+			label: "Web Search",
+			description:
+				"Search the live web. Returns titles, URLs, summaries, publish dates, authority and relevance scores. Use it when the answer needs current or external information; a snippet/summary is usually enough, set need_content only when you must read full pages. Supports query operators site:, -site:, \"exact phrase\", lang:zh,en, after:2025-01-01, before:2026.",
+			promptSnippet: "Search the web (titles, URLs, summaries, dates, relevance)",
+			promptGuidelines: [
+				"Use web_search for current facts, documentation, releases, or anything outside the working directory.",
+				"Use operators such as site:github.com, lang:zh, after:2025 to narrow web_search queries.",
+				"Prefer web_search summaries; set need_content: true or use web_fetch only when full page text is required.",
+			],
+			parameters: Type.Object({
+				query: Type.String({ description: "Search query, 1-128 characters" }),
+				count: Type.Optional(Type.Number({ description: "Number of results, 1-50 (default 10)", minimum: 1, maximum: 50 })),
+				need_content: Type.Optional(Type.Boolean({ description: "Return page body text in each result (default false)" })),
+				ori_question: Type.Optional(Type.String({ description: "The user's original question, helps intent understanding" })),
+				localization: Type.Optional(Type.String({ description: "IP address used to prefer localized results" })),
+			}),
+			annotations: { readOnlyHint: true, openWorldHint: true },
+			...(hidden ? { exposure: "hidden" as const } : {}),
+			async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+				const startedAt = Date.now();
+				try {
+					const cfg = loadConfig();
+					const auth = await resolveAuth(ctx, cfg);
+					const body: Record<string, unknown> = {
 						query: params.query,
-						count: results.length,
-						source: auth.source,
-						results: results.map((item) => ({
-							title: item.title ?? null,
-							url: item.url ?? null,
-							date: item.date ?? null,
-							site: item.site_name ?? null,
-							authority: item.authority ?? null,
-							rerankScore: item.rerank_score ?? null,
-							summary: item.summary ?? item.snippet ?? null,
-							contentLength: item.content ? item.content.length : 0,
-						})),
-					},
-				};
-			} catch (error) {
-				const message = errorMessage(error);
-				await recordResult("web_search", startedAt, { ok: false, error: message }).catch(() => undefined);
-				throw error;
+						count: params.count ?? 10,
+						need_content: params.need_content ?? false,
+					};
+					if (params.ori_question) body.ori_question = params.ori_question;
+					if (params.localization) body.localization = params.localization;
+
+					const data = await post<SearchResponse>("/v1/tools/search", body, auth, signal);
+					const results = data.results ?? [];
+					await recordResult("web_search", startedAt, { ok: true, results: results.length }).catch(() => undefined);
+
+					return {
+						content: [{ type: "text" as const, text: formatResults(results, params.need_content ?? false) }],
+						details: {
+							query: params.query,
+							count: results.length,
+							source: auth.source,
+							results: results.map((item) => ({
+								title: item.title ?? null,
+								url: item.url ?? null,
+								date: item.date ?? null,
+								site: item.site_name ?? null,
+								authority: item.authority ?? null,
+								rerankScore: item.rerank_score ?? null,
+								summary: item.summary ?? item.snippet ?? null,
+								contentLength: item.content ? item.content.length : 0,
+							})),
+						},
+					};
+				} catch (error) {
+					const message = errorMessage(error);
+					await recordResult("web_search", startedAt, { ok: false, error: message }).catch(() => undefined);
+					throw error;
+				}
+			},
+		});
+	};
+
+	const registerWebFetchTool = (hidden = false): void => {
+		pi.registerTool({
+			name: "web_fetch",
+			label: "Web Fetch",
+			description:
+				"Fetch a single web page and return its main content as Markdown. Use after web_search when a result's summary is insufficient. Works on http(s) URLs without credentials.",
+			promptSnippet: "Fetch a web page as Markdown",
+			parameters: Type.Object({
+				url: Type.String({ description: "Absolute http(s) URL, max 8192 characters" }),
+			}),
+			annotations: { readOnlyHint: true, openWorldHint: true },
+			...(hidden ? { exposure: "hidden" as const } : {}),
+			async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+				const startedAt = Date.now();
+				try {
+					const cfg = loadConfig();
+					const auth = await resolveAuth(ctx, cfg);
+					const data = await post<{ title?: string; content?: string }>("/v1/tools/fetch", { url: params.url }, auth, signal);
+					const title = data.title || params.url;
+					const content = data.content || "(the page had no extractable content)";
+					await recordResult("web_fetch", startedAt, { ok: true, chars: data.content?.length ?? 0 }).catch(() => undefined);
+
+					return {
+						content: [{ type: "text" as const, text: `# ${title}\n\n${truncate(content, MAX_FETCH_CHARS)}` }],
+						details: {
+							url: params.url,
+							title: data.title ?? null,
+							source: auth.source,
+							contentLength: data.content?.length ?? 0,
+							truncated: (data.content?.length ?? 0) > MAX_FETCH_CHARS,
+						},
+					};
+				} catch (error) {
+					const message = errorMessage(error);
+					await recordResult("web_fetch", startedAt, { ok: false, error: message }).catch(() => undefined);
+					throw error;
+				}
+			},
+		});
+	};
+
+	const registered = new Set<ToolName>();
+	const visible = new Set<ToolName>();
+
+	const registerTool = (name: ToolName, hidden: boolean): void => {
+		if (name === "web_search") registerWebSearchTool(hidden);
+		else registerWebFetchTool(hidden);
+		registered.add(name);
+		if (hidden) visible.delete(name);
+		else visible.add(name);
+	};
+
+	// Bring the runtime registrations in line with the config. Disabled tools
+	// are never registered, so an extension with the same tool name (e.g.
+	// pi-web-search's web_search) is unaffected. Pi cannot unregister tools, so
+	// disabling an already-registered tool re-registers it as `hidden`.
+	const syncTools = (cfg: Config, checkExisting: boolean): ToolName[] => {
+		const conflicts: ToolName[] = [];
+		for (const name of TOOL_NAMES) {
+			if (cfg.tools[name]) {
+				if (visible.has(name)) continue;
+				if (!registered.has(name) && checkExisting) {
+					const existing = pi.getAllTools().find((tool) => tool.name === name);
+					if (existing) {
+						conflicts.push(name);
+						continue;
+					}
+				}
+				registerTool(name, false);
+			} else if (visible.has(name)) {
+				registerTool(name, true);
+				// Only deactivate the name if our hidden tool is the one the
+				// registry resolves; otherwise it belongs to another extension.
+				const current = pi.getAllTools().find((tool) => tool.name === name);
+				if (!current || current.exposure === "hidden") {
+					const active = pi.getActiveTools().filter((toolName) => toolName !== name);
+					pi.setActiveTools(active);
+				}
 			}
-		},
-	});
+		}
+		return conflicts;
+	};
 
-	pi.registerTool({
-		name: "web_fetch",
-		label: "Web Fetch",
-		description:
-			"Fetch a single web page and return its main content as Markdown. Use after web_search when a result's summary is insufficient. Works on http(s) URLs without credentials.",
-		promptSnippet: "Fetch a web page as Markdown",
-		parameters: Type.Object({
-			url: Type.String({ description: "Absolute http(s) URL, max 8192 characters" }),
-		}),
-		annotations: { readOnlyHint: true, openWorldHint: true },
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const startedAt = Date.now();
-			try {
-				const cfg = loadConfig();
-				const auth = await resolveAuth(ctx, cfg);
-				const data = await post<{ title?: string; content?: string }>("/v1/tools/fetch", { url: params.url }, auth, signal);
-				const title = data.title || params.url;
-				const content = data.content || "(the page had no extractable content)";
-				await recordResult("web_fetch", startedAt, { ok: true, chars: data.content?.length ?? 0 }).catch(() => undefined);
+	// Register only enabled tools during extension load so disabled tools do
+	// not occupy the name or shadow another extension's tool.
+	syncTools(loadConfig(), false);
 
-				return {
-					content: [{ type: "text" as const, text: `# ${title}\n\n${truncate(content, MAX_FETCH_CHARS)}` }],
-					details: {
-						url: params.url,
-						title: data.title ?? null,
-						source: auth.source,
-						contentLength: data.content?.length ?? 0,
-						truncated: (data.content?.length ?? 0) > MAX_FETCH_CHARS,
-					},
-				};
-			} catch (error) {
-				const message = errorMessage(error);
-				await recordResult("web_fetch", startedAt, { ok: false, error: message }).catch(() => undefined);
-				throw error;
-			}
-		},
-	});
-
-	// Apply saved tool switches when a session starts. Only when the user has
-	// actually created the config file, so a first run keeps both tools active.
+	// Reconcile after a session (re)start, when pi's tool APIs are available.
 	pi.on("session_start", () => {
-		if (!configExists()) return;
-		applyToolState(pi, loadConfig());
+		syncTools(loadConfig(), true);
 	});
 
 	pi.registerCommand("deepseek_tools", {
@@ -450,7 +483,7 @@ export default function webSearchToolsExtension(pi: ExtensionAPI) {
 					await handleLogout(ctx);
 					return;
 				case "tools":
-					await handleTools(pi, ctx);
+					await handleTools(pi, ctx, syncTools);
 					return;
 				case "stats":
 					handleStats(ctx);
@@ -460,7 +493,7 @@ export default function webSearchToolsExtension(pi: ExtensionAPI) {
 					return;
 				case "help":
 				case "":
-					await handleMenu(pi, ctx);
+					await handleMenu(pi, ctx, syncTools);
 					return;
 				default:
 					ctx.ui.notify(`Unknown subcommand: ${sub}\nAvailable: login | logout | tools | stats | status | help`, "warning");
@@ -482,7 +515,9 @@ const HELP = [
 	"  status  show the credential source and tool switches",
 ].join("\n");
 
-async function handleMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+type SyncTools = (cfg: Config, checkExisting: boolean) => ToolName[];
+
+async function handleMenu(pi: ExtensionAPI, ctx: ExtensionContext, syncTools: SyncTools): Promise<void> {
 	if (!ctx.hasUI) {
 		ctx.ui.notify(HELP, "info");
 		return;
@@ -497,7 +532,7 @@ async function handleMenu(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void
 	if (!choice) return;
 	const sub = choice.split(" ")[0];
 	if (sub === "login") return handleLogin(ctx);
-	if (sub === "tools") return handleTools(pi, ctx);
+	if (sub === "tools") return handleTools(pi, ctx, syncTools);
 	if (sub === "stats") return handleStats(ctx);
 	if (sub === "status") return handleStatus(ctx);
 	ctx.ui.notify(HELP, "info");
@@ -578,7 +613,7 @@ async function handleLogout(ctx: ExtensionContext): Promise<void> {
 	ctx.ui.notify("Cleared the credentials saved by deepseek_tools (pi's /login credentials are untouched).", "info");
 }
 
-async function handleTools(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+async function handleTools(pi: ExtensionAPI, ctx: ExtensionContext, syncTools: SyncTools): Promise<void> {
 	if (!ctx.hasUI) {
 		ctx.ui.notify("tools requires an interactive TUI. Edit the config file directly or use /tools.", "error");
 		return;
@@ -598,8 +633,14 @@ async function handleTools(pi: ExtensionAPI, ctx: ExtensionContext): Promise<voi
 		const next = await mutateConfig((current) => {
 			for (const name of TOOL_NAMES) current.tools[name] = enabled;
 		});
-		applyToolState(pi, next);
-		ctx.ui.notify(`web_search / web_fetch ${enabled ? "enabled" : "disabled"}.`, "info");
+		const conflicts = syncTools(next, true);
+		if (conflicts.length > 0) {
+			await mutateConfig((current) => {
+				for (const name of conflicts) current.tools[name] = false;
+			});
+		}
+		const conflictNote = conflicts.length > 0 ? ` (already provided elsewhere: ${conflicts.join(", ")})` : "";
+		ctx.ui.notify(`web_search / web_fetch ${enabled ? "enabled" : "disabled"}.${conflictNote}`, conflicts.length > 0 ? "warning" : "info");
 		return;
 	}
 
@@ -607,7 +648,14 @@ async function handleTools(pi: ExtensionAPI, ctx: ExtensionContext): Promise<voi
 	const next = await mutateConfig((current) => {
 		current.tools[name] = !current.tools[name];
 	});
-	applyToolState(pi, next);
+	const conflicts = syncTools(next, true);
+	if (conflicts.includes(name)) {
+		await mutateConfig((current) => {
+			current.tools[name] = !next.tools[name];
+		});
+		ctx.ui.notify(`${name} is already provided by another extension; left it unchanged. Disable that tool first.`, "warning");
+		return;
+	}
 	ctx.ui.notify(`${name} ${next.tools[name] ? "enabled" : "disabled"}.`, "info");
 }
 
